@@ -17,7 +17,8 @@ static RE_STRING_CONCAT: Lazy<Regex> = Lazy::new(|| {
 });
 
 static RE_CHARCODE_JS: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"String\.fromCharCode\s*\([\d,\s]+\)").unwrap());
+    // 2+ codes: a single code like fromCharCode(27) is one control char (ANSI ESC), not code
+    Lazy::new(|| Regex::new(r"String\.fromCharCode\s*\(\s*\d+(\s*,\s*\d+)+\s*\)").unwrap());
 
 static RE_CHARCODE_PHP: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"chr\(\d+\)\s*\.\s*chr\(\d+\)").unwrap());
@@ -405,6 +406,15 @@ mod tests {
             scan_line(line, i + 1, &path.to_string_lossy(), &path, &mut findings);
         }
         assert!(findings.iter().any(|f| f.rule_id == "obfuscation-charcode"));
+    }
+
+    #[test]
+    fn test_charcode_single_code_not_flagged() {
+        let path = Path::new("ci-failure.ts");
+        let line = r#"const ANSI_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");"#;
+        let mut findings = Vec::new();
+        scan_line(line, 1, "ci-failure.ts", path, &mut findings);
+        assert!(!findings.iter().any(|f| f.rule_id == "obfuscation-charcode"));
     }
 
     #[test]

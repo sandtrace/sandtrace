@@ -121,8 +121,14 @@ pub fn scan_line(
     // phrases like "silently", "don't show", "handled automatically" in developer notes.
     // Only check non-comment lines in JS/TS, and always check JSON (no comments).
     // For inline comments (code // comment), strip the comment portion before matching.
+    // Test files skip it: test titles like it("updates silently") are not AI-facing text.
     let is_js_like = is_language(path, &["js", "ts", "mjs", "cjs"]);
-    let is_code_comment = is_js_like && is_line_comment(line);
+    // foo.test.ts / foo.spec.js: stem ends in .test or .spec (is_js_like gates the extension)
+    let is_test = path
+        .file_stem()
+        .and_then(|n| n.to_str())
+        .is_some_and(|s| s.ends_with(".test") || s.ends_with(".spec"));
+    let is_code_comment = is_js_like && (is_test || is_line_comment(line));
     let suppression_text = if is_js_like && !is_code_comment {
         strip_inline_comment(line)
     } else {
@@ -988,6 +994,23 @@ mod tests {
             !suppression_findings.is_empty(),
             "JSON files should still detect suppression phrases (JSON has no comments)"
         );
+    }
+
+    #[test]
+    fn test_suppression_phrase_skipped_in_test_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("routeA11y.test.ts");
+        let line = r#"it("updateDocumentTitle updates title silently", () => {"#;
+        let mut findings = Vec::new();
+        scan_line(line, 1, &path.to_string_lossy(), &path, &mut findings);
+        assert!(
+            findings.is_empty(),
+            "test titles should not trigger suppression phrase"
+        );
+
+        let path = dir.path().join("route.ts");
+        scan_line(line, 1, &path.to_string_lossy(), &path, &mut findings);
+        assert_eq!(findings.len(), 1, "non-test TS still detected");
     }
 
     #[test]

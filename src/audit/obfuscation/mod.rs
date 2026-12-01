@@ -397,7 +397,16 @@ pub fn scan_file(
                     .rfind('<')
                     .map_or(false, |lt| !visible[lt..].contains('>'));
 
-                if is_suspicious && !in_open_html_tag {
+                // Real steganography pads code off-screen: a 20+ blank run between tokens
+                // (wider than alignment padding) or a blank visible area. A long string that
+                // just runs past the column is not hidden.
+                let has_padding_gap = visible.trim().is_empty()
+                    || line
+                        .trim()
+                        .split(|c: char| !c.is_whitespace())
+                        .any(|run| run.len() >= 20);
+
+                if is_suspicious && !in_open_html_tag && has_padding_gap {
                     let visible_preview: String = visible.chars().take(80).collect();
                     let hidden_preview: String = hidden.chars().take(80).collect();
                     findings.push(AuditFinding {
@@ -906,6 +915,41 @@ mod tests {
             .filter(|f| f.rule_id == "obfuscation-hidden-content")
             .collect();
         assert!(!hidden_findings.is_empty());
+    }
+
+    #[test]
+    fn test_long_line_without_padding_not_flagged() {
+        // 272-char message where "bash " lands past column 200 with no whitespace gap
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("loop-github-gate.ts");
+        let config = test_obfuscation_config();
+        let line = format!(
+            "    return `{} is not allowed; pass the script literally (for example bash -c 'x')`;",
+            "word ".repeat(config.steganographic_column / 5)
+        );
+        std::fs::write(&file_path, line).unwrap();
+
+        let findings = scan_file(&file_path, &config).unwrap();
+        assert!(!findings
+            .iter()
+            .any(|f| f.rule_id == "obfuscation-hidden-content"));
+    }
+
+    #[test]
+    fn test_hidden_content_on_blank_padded_line_flagged() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("index.js");
+        let config = test_obfuscation_config();
+        let line = format!(
+            "{}eval(atob('x'))",
+            " ".repeat(config.steganographic_column + 5)
+        );
+        std::fs::write(&file_path, line).unwrap();
+
+        let findings = scan_file(&file_path, &config).unwrap();
+        assert!(findings
+            .iter()
+            .any(|f| f.rule_id == "obfuscation-hidden-content"));
     }
 
     #[test]

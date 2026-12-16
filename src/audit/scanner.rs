@@ -304,6 +304,14 @@ fn is_template_value(matched: &str) -> bool {
         .is_some_and(|q| matched[q + 1..].trim_start().starts_with("{{"))
 }
 
+/// Returns true if the quoted value is a URN, a public identifier
+/// (e.g. `TOKEN_TYPE_ID_TOKEN = 'urn:ietf:params:oauth:token-type:id_token'`).
+fn is_urn_value(matched: &str) -> bool {
+    matched
+        .find(['"', '\''])
+        .is_some_and(|q| matched[q + 1..].starts_with("urn:"))
+}
+
 /// Returns true if the keyword sits inside a string literal, so the quote after
 /// the separator closes that literal rather than opening a value
 /// (e.g. `'  Secret: '.($config['secret'] ? ...)`). `prefix` is the line text
@@ -530,7 +538,7 @@ pub fn scan_file_content(
                 let line_end = content[line_start..]
                     .find('\n')
                     .map_or(content.len(), |p| line_start + p);
-                if is_comment_line(&content[line_start..line_end]) {
+                if is_comment_line(&content[line_start..line_end]) || is_urn_value(mat.as_str()) {
                     continue;
                 }
             }
@@ -1222,6 +1230,23 @@ mod tests {
                 .any(|f| f.rule_id == "cred-generic-password"),
             "Template expressions should not be flagged as hardcoded passwords"
         );
+    }
+
+    #[test]
+    fn test_skip_urn_constant_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("OidcController.php");
+        std::fs::write(
+            &file_path,
+            "public const TOKEN_TYPE_ID_TOKEN = 'urn:ietf:params:oauth:token-type:id_token';\n\
+             public const TOKEN_TYPE_ACCESS_TOKEN = 'urn:ietf:params:oauth:token-type:access_token';\n\
+             public const API_TOKEN = '879454af98949cbda128';\n",
+        )
+        .unwrap();
+
+        let findings = scan_file_content(&file_path, &test_config()).unwrap();
+        let lines: Vec<_> = findings.iter().map(|f| f.line_number).collect();
+        assert_eq!(lines, vec![Some(3)], "only the real token should flag");
     }
 
     #[test]

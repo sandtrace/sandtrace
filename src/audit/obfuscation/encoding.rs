@@ -52,16 +52,16 @@ static RE_GIT_HOOK_SUSPICIOUS: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)(curl\s|wget\s|eval\s|base64|\|\s*sh|\|\s*bash|python\s+-c|node\s+-e|nc\s+-|ncat\s|mkfifo)").unwrap()
 });
 
-/// True if a `\xNN` run decodes to mostly printable ASCII, i.e. hidden text such as
-/// `"\x65\x76\x61\x6c"` ("eval"). Runs of raw bytes (PNG/JPEG/ICO headers in test
-/// fixtures) are binary data, not hidden code.
-fn hex_run_is_text(run: &str) -> bool {
-    let bytes: Vec<u8> = run
-        .split("\\x")
-        .filter_map(|h| u8::from_str_radix(h, 16).ok())
+/// True if a `\xNN`, `\uNNNN` or `\u{N}` run decodes to mostly printable ASCII, i.e.
+/// hidden text such as `"\x65\x76\x61\x6c"` ("eval"). Raw bytes (PNG/JPEG/ICO headers in
+/// test fixtures) and control characters (`/[\u0008\u000b\u000c]/`) are not hidden code.
+fn escape_run_is_text(run: &str) -> bool {
+    let codes: Vec<u32> = run
+        .split(['\\', 'x', 'u', '{', '}'])
+        .filter_map(|h| u32::from_str_radix(h, 16).ok())
         .collect();
-    let printable = bytes.iter().filter(|b| (0x20..0x7f).contains(*b)).count();
-    printable * 2 > bytes.len()
+    let printable = codes.iter().filter(|c| (0x20..0x7f).contains(*c)).count();
+    printable * 2 > codes.len()
 }
 
 /// Scan a single line for Tier 1 encoding/string manipulation patterns.
@@ -76,7 +76,7 @@ pub fn scan_line(
     if !is_language(path, &["c", "h", "cpp", "hpp"])
         && RE_HEX_ESCAPE
             .find_iter(line)
-            .any(|m| hex_run_is_text(m.as_str()))
+            .any(|m| escape_run_is_text(m.as_str()))
     {
         findings.push(AuditFinding {
             file_path: file_path.to_string(),
@@ -90,7 +90,11 @@ pub fn scan_line(
     }
 
     // Rule 2: Unicode escape sequences (skip .json where unicode escapes are normal)
-    if !is_language(path, &["json"]) && RE_UNICODE_ESCAPE.is_match(line) {
+    if !is_language(path, &["json"])
+        && RE_UNICODE_ESCAPE
+            .find_iter(line)
+            .any(|m| escape_run_is_text(m.as_str()))
+    {
         findings.push(AuditFinding {
             file_path: file_path.to_string(),
             line_number: Some(line_number),
@@ -373,6 +377,29 @@ mod tests {
         assert!(findings
             .iter()
             .any(|f| f.rule_id == "obfuscation-unicode-escape"));
+    }
+
+    #[test]
+    fn test_unicode_escape_control_class_not_flagged() {
+        let hits = |line: &str| {
+            let mut findings = Vec::new();
+            scan_line(line, 1, "screen.ts", Path::new("screen.ts"), &mut findings);
+            findings
+                .iter()
+                .filter(|f| f.rule_id == "obfuscation-unicode-escape")
+                .count()
+        };
+        // Sanitizer regex that strips control and bidi characters.
+        assert_eq!(
+            hits(r"const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u200b-\u200f]/;"),
+            0
+        );
+        assert_eq!(hits(r#"const x = "\u{65}\u{76}\u{61}\u{6c}";"#), 1);
+        // A control run must not mask hidden text later on the line.
+        assert_eq!(
+            hits(r#"f(/[\u0008\u000b\u000c]/, "\u0065\u0076\u0061\u006c");"#),
+            1
+        );
     }
 
     #[test]

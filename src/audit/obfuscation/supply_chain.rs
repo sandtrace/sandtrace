@@ -410,6 +410,21 @@ pub fn check_install_scripts(dir: &Path) -> Vec<AuditFinding> {
     findings
 }
 
+/// pnpm 10+ does not run dependency install scripts unless `dangerouslyAllowAllBuilds`
+/// turns them back on, so it needs no `ignore-scripts=true`.
+fn pnpm_blocks_install_scripts(dir: &Path) -> bool {
+    let blocks_by_default = crate::audit::registry_config_audit::detect_pnpm_major_minor(dir)
+        .is_some_and(|(major, _)| major >= 10);
+    blocks_by_default
+        && !["pnpm-workspace.yaml", "package.json", ".npmrc"]
+            .iter()
+            .filter_map(|f| std::fs::read_to_string(dir.join(f)).ok())
+            .any(|c| {
+                c.contains("dangerouslyAllowAllBuilds")
+                    || c.contains("dangerously-allow-all-builds")
+            })
+}
+
 /// Check if .npmrc allows install script execution (or doesn't explicitly disable it).
 /// When ignore-scripts is not set to true, postinstall scripts run automatically
 /// during npm install, enabling supply-chain attacks.
@@ -418,7 +433,7 @@ pub fn check_npmrc_script_policy(dir: &Path) -> Vec<AuditFinding> {
 
     // Only relevant if there's a package.json
     let pkg_json = dir.join("package.json");
-    if !pkg_json.exists() {
+    if !pkg_json.exists() || pnpm_blocks_install_scripts(dir) {
         return findings;
     }
 
@@ -920,6 +935,30 @@ mod tests {
         );
         // ignore-scripts=true is present, so no scripts-enabled finding either.
         assert!(findings.is_empty(), "expected clean, got: {findings:?}");
+    }
+
+    #[test]
+    fn npmrc_policy_skipped_when_pnpm_blocks_scripts() {
+        let dir = tempfile::tempdir().unwrap();
+        let pin = |version: &str| {
+            let json = format!(r#"{{"name":"x","packageManager":"pnpm@{version}"}}"#);
+            std::fs::write(dir.path().join("package.json"), json).unwrap();
+        };
+
+        pin("10.28.0");
+        assert!(check_npmrc_script_policy(dir.path()).is_empty());
+
+        // pnpm 9 runs dependency scripts by default.
+        pin("9.15.0");
+        assert_eq!(check_npmrc_script_policy(dir.path()).len(), 1);
+
+        pin("10.28.0");
+        std::fs::write(
+            dir.path().join("pnpm-workspace.yaml"),
+            "dangerouslyAllowAllBuilds: true\n",
+        )
+        .unwrap();
+        assert_eq!(check_npmrc_script_policy(dir.path()).len(), 1);
     }
 
     #[test]

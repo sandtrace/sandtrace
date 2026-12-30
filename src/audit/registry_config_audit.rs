@@ -389,7 +389,7 @@ fn find_pnpm_key_in_package_json(content: &str) -> Option<(usize, String)> {
 
 /// Parses the pnpm version pinned by package.json#packageManager (e.g.
 /// "pnpm@11.1.3" → (11, 1)). None if absent or not a pnpm pin.
-fn detect_pnpm_major_minor(target: &Path) -> Option<(u32, u32)> {
+pub(super) fn detect_pnpm_major_minor(target: &Path) -> Option<(u32, u32)> {
     let content = std::fs::read_to_string(target.join("package.json")).ok()?;
     let json = serde_json::from_str::<serde_json::Value>(&content).ok()?;
     let pm = json.get("packageManager").and_then(|v| v.as_str())?;

@@ -34,7 +34,7 @@ These rules detect code obfuscation techniques used in supply-chain attacks. The
 | Rule ID | Severity | What it finds |
 |---------|----------|---------------|
 | `obfuscation-hex-escape` | Medium | Chains of 3+ hex escape sequences (`\x63\x75\x72\x6c`). Skips .c/.h/.cpp files. |
-| `obfuscation-unicode-escape` | Medium | Chains of 3+ unicode escapes (`\u0065\u0076\u0061\u006C`). Skips .json files. |
+| `obfuscation-unicode-escape` | Medium | Chains of 3+ unicode escapes (`\u0065\u0076\u0061\u006C`) that decode to mostly printable ASCII. Skips .json files. |
 | `obfuscation-string-concat` | High | String concatenation hiding dangerous function names (`'ev' + 'al'`) |
 | `obfuscation-charcode` | High | `String.fromCharCode()` and PHP `chr()` concatenation chains |
 | `obfuscation-bracket-notation` | High | Bracket notation hiding dangerous functions (`window['ev' + 'al']`) |

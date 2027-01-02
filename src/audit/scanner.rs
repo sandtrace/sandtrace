@@ -312,6 +312,24 @@ fn is_urn_value(matched: &str) -> bool {
         .is_some_and(|q| matched[q + 1..].starts_with("urn:"))
 }
 
+/// Returns true if the quoted value is a delimited regex, a matcher for key names
+/// (e.g. `const SECRET = '/pass|token|secret/i'`). The metacharacter is required
+/// because a base64 secret can also start with `/` and contain another.
+fn is_regex_value(matched: &str) -> bool {
+    matched
+        .find(['"', '\''])
+        .and_then(|q| {
+            matched[q + 1..]
+                .trim_end_matches(['"', '\''])
+                .strip_prefix('/')
+        })
+        .and_then(|v| v.rsplit_once('/'))
+        .is_some_and(|(body, flags)| {
+            body.contains(['|', '(', '[', '\\', '^'])
+                && flags.chars().all(|c| "gimnsuvxyADJSUX".contains(c))
+        })
+}
+
 /// Returns true if the keyword sits inside a string literal, so the quote after
 /// the separator closes that literal rather than opening a value
 /// (e.g. `'  Secret: '.($config['secret'] ? ...)`). `prefix` is the line text
@@ -538,7 +556,10 @@ pub fn scan_file_content(
                 let line_end = content[line_start..]
                     .find('\n')
                     .map_or(content.len(), |p| line_start + p);
-                if is_comment_line(&content[line_start..line_end]) || is_urn_value(mat.as_str()) {
+                if is_comment_line(&content[line_start..line_end])
+                    || is_urn_value(mat.as_str())
+                    || is_regex_value(mat.as_str())
+                {
                     continue;
                 }
             }
@@ -1247,6 +1268,27 @@ mod tests {
         let findings = scan_file_content(&file_path, &test_config()).unwrap();
         let lines: Vec<_> = findings.iter().map(|f| f.line_number).collect();
         assert_eq!(lines, vec![Some(3)], "only the real token should flag");
+    }
+
+    #[test]
+    fn test_skip_regex_constant_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("LogUserActivity.php");
+        std::fs::write(
+            &file_path,
+            "private const SECRET = '/pass|token|secret|code|key|signature|authorization/i';\n\
+             private const API_TOKEN = '/9j4AAQSkZJRg+ABAQ/im';\n\
+             private const AUTH_TOKEN = '/pa|ss(word9f8e7d';\n",
+        )
+        .unwrap();
+
+        let findings = scan_file_content(&file_path, &test_config()).unwrap();
+        let lines: Vec<_> = findings.iter().map(|f| f.line_number).collect();
+        assert_eq!(
+            lines,
+            vec![Some(2), Some(3)],
+            "base64 and undelimited values should still flag"
+        );
     }
 
     #[test]
